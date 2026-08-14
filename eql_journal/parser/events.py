@@ -53,6 +53,8 @@ class DamageEvent(GameEvent):
     ability: str | None = None
     critical: bool = False
     is_dot: bool = False
+    school: str | None = None
+    annotation: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +98,7 @@ class MissEvent(GameEvent):
     actor: str
     target: str
     avoided: bool = False
+    outcome: str = "miss"
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +113,14 @@ class LootEvent(GameEvent):
     quantity: int
     source_creature: str | None
     handling: LootHandling
+    sale_coin: str | None = None
+    storage_destination: str | None = None
+    resulting_item: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LootMergeEvent(GameEvent):
+    resulting_item: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +170,7 @@ ParsedEvent = (
     | MissEvent
     | KillEvent
     | LootEvent
+    | LootMergeEvent
     | ZoneChangedEvent
     | PetIdentifiedEvent
     | SpellCastEvent
@@ -166,4 +178,3 @@ ParsedEvent = (
     | CastProblemEvent
     | UnknownMeaningfulEvent
 )
-

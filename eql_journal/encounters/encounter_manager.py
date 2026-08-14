@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -53,6 +54,7 @@ class EncounterSnapshot:
     healing_done: dict[str, HealingStatistics] = field(default_factory=dict)
     healing_received: int = 0
     avoided_attacks: int = 0
+    avoidance_outcomes: Counter[str] = field(default_factory=Counter)
     result: str = "incomplete"
     killer: str | None = None
     kill_type: str | None = None
@@ -111,11 +113,16 @@ class EncounterManager:
         self.current_zone = "Unknown Zone"
         self.active: dict[str, EncounterSnapshot] = {}
         self.active_pet: PetState | None = None
+        self.pull_kills: Counter[str] = Counter()
+        self.last_pull_activity: datetime | None = None
 
     def set_timeout(self, seconds: float) -> None:
         self.timeout = timedelta(seconds=max(1.0, seconds))
 
     def _encounter(self, creature: str, timestamp: datetime) -> EncounterSnapshot:
+        if self.last_pull_activity and timestamp - self.last_pull_activity > self.timeout:
+            self.pull_kills.clear()
+        self.last_pull_activity = timestamp
         normalized = normalize_creature_name(creature)
         encounter = self.active.get(normalized)
         if encounter is None:
@@ -137,6 +144,13 @@ class EncounterManager:
     def _is_active_pet(self, actor: str) -> bool:
         return bool(self.active_pet and normalize_creature_name(actor) == normalize_creature_name(self.active_pet.name))
 
+    def _is_creditable_pet(self, actor: str) -> bool:
+        return bool(
+            self._is_active_pet(actor)
+            and self.active_pet
+            and self.active_pet.confidence == PetConfidence.CONFIRMED
+        )
+
     def process(self, event: GameEvent) -> list[EncounterSnapshot]:
         """Apply one event and return any encounters completed by it or timeout."""
 
@@ -151,24 +165,33 @@ class EncounterManager:
         if isinstance(event, ZoneChangedEvent):
             completed.extend(self.close_all(event.timestamp, "zoned"))
             self.current_zone = event.raw_zone_name
+            self.pull_kills.clear()
+            self.last_pull_activity = None
             return completed
 
         if isinstance(event, DamageTakenEvent):
             if self._is_active_pet(event.actor):
                 # A previously charmed creature attacking its owner has broken ownership.
                 self.active_pet = None
-            encounter = self._encounter(event.actor, event.timestamp)
+            encounter = (
+                self._most_recent()
+                if event.actor.casefold() == "unknown" and self.active
+                else self._encounter(event.actor, event.timestamp)
+            )
+            assert encounter is not None
             encounter.incoming.add_damage(event)
+            encounter.touch(event.timestamp)
             return completed
 
         if isinstance(event, DamageDealtEvent):
             if actor_is_player(event.actor, self.player_name):
                 self._encounter(event.target, event.timestamp).player.add_damage(event)
-            elif self._is_active_pet(event.actor):
+            elif self._is_creditable_pet(event.actor):
                 pet_category = {
                     DamageCategory.MELEE: DamageCategory.PET_MELEE,
                     DamageCategory.SKILL: DamageCategory.PET_SKILL,
                     DamageCategory.SPELL: DamageCategory.PET_SPELL,
+                    DamageCategory.DOT: DamageCategory.PET_SPELL,
                 }.get(event.category, event.category)
                 self._encounter(event.target, event.timestamp).pet.add_damage(event, category=pet_category)
             return completed
@@ -178,9 +201,11 @@ class EncounterManager:
                 self._encounter(event.target, event.timestamp).player.misses += 1
             elif actor_is_player(event.target, self.player_name):
                 encounter = self._encounter(event.actor, event.timestamp)
-                encounter.avoided_attacks += int(event.avoided)
+                encounter.incoming.misses += 1
+                encounter.avoided_attacks += 1
+                encounter.avoidance_outcomes[event.outcome] += 1
                 encounter.touch(event.timestamp)
-            elif self._is_active_pet(event.actor):
+            elif self._is_creditable_pet(event.actor):
                 self._encounter(event.target, event.timestamp).pet.misses += 1
             return completed
 
@@ -206,10 +231,12 @@ class EncounterManager:
             encounter.killer = event.killer
             if event.killer and actor_is_player(event.killer, self.player_name):
                 encounter.kill_type = "player"
-            elif event.killer and self._is_active_pet(event.killer):
+            elif event.killer and self._is_creditable_pet(event.killer):
                 encounter.kill_type = "pet"
             else:
                 encounter.kill_type = "other_group"
+            self.pull_kills[encounter.normalized_creature] += 1
+            self.last_pull_activity = event.timestamp
             completed.append(encounter)
         return completed
 
@@ -234,3 +261,11 @@ class EncounterManager:
     @property
     def live(self) -> EncounterSnapshot | None:
         return self._most_recent()
+
+    @property
+    def current_targets(self) -> list[str]:
+        return [encounter.creature for encounter in self.active.values()]
+
+    @property
+    def kills_this_fight(self) -> int:
+        return sum(self.pull_kills.values())

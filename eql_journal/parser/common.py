@@ -41,8 +41,8 @@ def actor_is_player(actor: str, player_name: str) -> bool:
 
 
 MEANINGFUL_WORDS = re.compile(
-    r"\b(?:damage|hit|slash|crush|pierce|kick|bash|backstab|heal|loot|corpse|"
-    r"slain|killed|spell|cast|resist|miss|dodge|parry|charm|pet|entered|zone)\b",
+    r"\b(?:damage|non-melee|hit|slash|crush|pierce|kick|bash|backstab|heal|healed|"
+    r"loot|looted|corpse|sold|stored|merged|slain|killed|spell|cast|sing|resist|"
+    r"miss|dodge|parry|riposte|rune|absorb|charm|pet|leader|entered|zone)\b",
     re.IGNORECASE,
 )
-

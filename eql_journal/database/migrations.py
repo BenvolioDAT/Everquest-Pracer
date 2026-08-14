@@ -131,6 +131,43 @@ MIGRATIONS: tuple[str, ...] = (
         line_count INTEGER NOT NULL DEFAULT 0
     );
     """,
+    """
+    ALTER TABLE characters ADD COLUMN server_name TEXT;
+    ALTER TABLE encounters ADD COLUMN avoided_attacks INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE loot_events ADD COLUMN batch_id INTEGER REFERENCES loot_batches(id);
+    ALTER TABLE loot_events ADD COLUMN link_confidence TEXT NOT NULL DEFAULT 'unlinked';
+    ALTER TABLE loot_events ADD COLUMN sale_coin TEXT;
+    ALTER TABLE loot_events ADD COLUMN storage_destination TEXT;
+    ALTER TABLE loot_events ADD COLUMN resulting_item_name TEXT;
+
+    CREATE TABLE loot_batches (
+        id INTEGER PRIMARY KEY,
+        session_id INTEGER NOT NULL REFERENCES sessions(id),
+        kill_id INTEGER REFERENCES kills(id),
+        zone_id INTEGER REFERENCES zones(id),
+        source_normalized TEXT,
+        source_raw TEXT,
+        started_at TEXT NOT NULL,
+        last_loot_at TEXT NOT NULL,
+        link_confidence TEXT NOT NULL CHECK(link_confidence IN ('exact', 'likely', 'ambiguous', 'unlinked'))
+    );
+    CREATE INDEX idx_loot_batches_source_zone ON loot_batches(source_normalized, zone_id, started_at);
+    CREATE INDEX idx_loot_batches_kill ON loot_batches(kill_id);
+    CREATE INDEX idx_loot_batch_id ON loot_events(batch_id);
+    CREATE INDEX idx_loot_link_confidence ON loot_events(link_confidence);
+
+    CREATE TABLE loot_merges (
+        id INTEGER PRIMARY KEY,
+        session_id INTEGER NOT NULL REFERENCES sessions(id),
+        merged_at TEXT NOT NULL,
+        resulting_item_name TEXT NOT NULL COLLATE NOCASE,
+        raw_line TEXT NOT NULL
+    );
+    CREATE INDEX idx_loot_merges_time ON loot_merges(merged_at DESC);
+
+    UPDATE loot_events
+       SET link_confidence = CASE WHEN kill_id IS NULL THEN 'unlinked' ELSE 'likely' END;
+    """,
 )
 
 
@@ -145,4 +182,3 @@ def migrate(connection: sqlite3.Connection) -> None:
         with connection:
             connection.executescript(script)
             connection.execute("INSERT INTO schema_version(version) VALUES (?)", (version,))
-

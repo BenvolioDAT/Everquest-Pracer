@@ -44,7 +44,29 @@ class EncounterTests(unittest.TestCase):
         self.assertEqual(completed[0].duration_seconds, 0)
         self.assertEqual(completed[0].result, "timed out")
 
+    def test_confirmed_pet_receives_melee_and_dot_credit(self) -> None:
+        parser = LogLineParser("Aria")
+        manager = EncounterManager("Aria")
+        lines = [
+            "Jibekn told you, 'Attacking orc centurion Master.'",
+            "Jibekn hits orc centurion for 11 points of damage.",
+            "orc centurion has taken 1 damage from Disease Cloud by Jibekn.",
+        ]
+        for second, message in enumerate(lines):
+            manager.process(parser.parse_line(line(message, second)))
+        encounter = manager.live
+        self.assertEqual(encounter.pet.total_damage, 12)
+        self.assertEqual(encounter.player.total_damage, 0)
+        categories = {ability.category.value for ability in encounter.pet.abilities.values()}
+        self.assertEqual(categories, {"Pet Melee", "Pet Spell"})
+
+    def test_provisional_pet_does_not_receive_dps_credit(self) -> None:
+        parser = LogLineParser("Aria")
+        manager = EncounterManager("Aria")
+        manager.process(parser.parse_line(line("a greater skeleton has been charmed.", 1)))
+        manager.process(parser.parse_line(line("a greater skeleton hits an orc for 12 points of damage.", 2)))
+        self.assertIsNone(manager.live)
+
 
 if __name__ == "__main__":
     unittest.main()
-

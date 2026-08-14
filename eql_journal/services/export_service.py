@@ -45,18 +45,26 @@ class ExportService:
 
     def observed_drops(self, path: str | Path) -> None:
         rows: Iterable[Mapping[str, Any]] = self.repository.drop_statistics()
-        headers = ["Creature", "Zone", "Item", "Kills", "Kills With Item", "Total Quantity", "Observed Rate", "First Seen", "Last Seen"]
+        headers = [
+            "Creature", "Zone", "Item", "Kills", "Kills With Item", "Total Quantity",
+            "Observed Rate", "Average Kills Per Observed Drop", "Link Quality", "First Seen", "Last Seen",
+        ]
         _write_csv(path, headers, (
             (row["creature"], row["zone"], row["item_name"], row["kills"], row["kills_with_item"],
-             row["total_quantity"], f'{row["observed_rate"]:.2%}', row["first_seen"], row["last_seen"])
+             row["total_quantity"], f'{row["observed_rate"]:.2%}', row["kills_per_observed_drop"],
+             row["link_quality"], row["first_seen"], row["last_seen"])
             for row in rows
         ))
 
     def loot_history(self, path: str | Path) -> None:
         rows = self.repository.loot_history(limit=1_000_000)
-        headers = ["Time", "Item", "Quantity", "Source Creature", "Zone", "Handling", "Related Kill ID", "Raw Line"]
+        headers = [
+            "Time", "Item", "Quantity", "Source Creature", "Zone", "Handling", "Related Kill ID",
+            "Loot Batch ID", "Link Confidence", "Sale Coin", "Storage Destination", "Resulting Item", "Raw Line",
+        ]
         _write_csv(path, headers, (
             (row["looted_at"], row["item_name"], row["quantity"], row["source_raw"], row["zone"],
-             row["handling"], row["kill_id"], row["raw_line"])
+             row["handling"], row["kill_id"], row["batch_id"], row["link_confidence"], row["sale_coin"],
+             row["storage_destination"], row["resulting_item_name"], row["raw_line"])
             for row in rows
         ))

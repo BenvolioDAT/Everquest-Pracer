@@ -3,7 +3,19 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+
+LOG_FILENAME = re.compile(r"^eqlog_(?P<character>.+?)_(?P<server>.+)\.txt$", re.IGNORECASE)
+
+
+def infer_log_identity(path: str | Path) -> tuple[str | None, str | None]:
+    """Infer character and server only from the conventional eqlog filename."""
+
+    match = LOG_FILENAME.match(Path(path).name)
+    if not match:
+        return None, None
+    return match.group("character"), match.group("server")
 
 
 class IncrementalLogReader:
@@ -44,6 +56,15 @@ class IncrementalLogReader:
 
     def stop(self) -> None:
         self.running = False
+
+    @property
+    def file_size(self) -> int | None:
+        if self.path is None:
+            return None
+        try:
+            return self.path.stat().st_size
+        except (FileNotFoundError, PermissionError, OSError):
+            return None
 
     def poll(self) -> list[str]:
         if not self.running or self.path is None:
@@ -96,12 +117,17 @@ def find_common_log_files() -> list[Path]:
 
     home = Path.home()
     candidates = (
+        Path("C:/Users/Public/Daybreak Game Company/Installed Games/EverQuest Legends/Logs"),
+        Path("C:/Users/Public/Daybreak Game Company/Installed Games/EverQuest/Logs"),
         home / "Documents" / "EverQuest" / "Logs",
         home / "Documents" / "EverQuest Legends" / "Logs",
         home / "EverQuest" / "Logs",
         Path("C:/EverQuest/Logs"),
         Path("C:/Program Files (x86)/EverQuest/Logs"),
         Path("C:/Program Files/EverQuest/Logs"),
+        Path("C:/Program Files (x86)/Steam/steamapps/common/EverQuest Legends/Logs"),
+        Path("C:/Program Files/Steam/steamapps/common/EverQuest Legends/Logs"),
+        Path("C:/Program Files (x86)/Steam/steamapps/common/EverQuest/Logs"),
     )
     results: list[Path] = []
     for directory in candidates:

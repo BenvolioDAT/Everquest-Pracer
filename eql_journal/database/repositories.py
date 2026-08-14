@@ -4,13 +4,34 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from collections import defaultdict, deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from eql_journal.encounters.encounter_manager import EncounterSnapshot, normalize_creature_name
 from eql_journal.parser.common import actor_is_player
-from eql_journal.parser.events import LootEvent, PetIdentifiedEvent, ZoneChangedEvent
+from eql_journal.parser.events import LootEvent, LootMergeEvent, PetIdentifiedEvent, ZoneChangedEvent
+
+LOOT_LINK_WINDOW = timedelta(minutes=5)
+LOOT_BATCH_WINDOW = timedelta(seconds=2)
+
+
+@dataclass(frozen=True, slots=True)
+class RecentKill:
+    kill_id: int
+    timestamp: datetime
+
+
+@dataclass(slots=True)
+class ActiveLootBatch:
+    batch_id: int
+    source_normalized: str | None
+    zone_id: int
+    kill_id: int | None
+    confidence: str
+    last_timestamp: datetime
 
 
 def wilson_interval(successes: int, trials: int, z: float = 1.959963984540054) -> tuple[float, float]:
@@ -43,7 +64,27 @@ class JournalRepository:
         self.session_id = self.start_session()
         self.current_zone_id: int | None = None
         self.current_zone = "Unknown Zone"
-        self.recent_kills: dict[tuple[str, str], tuple[int, datetime]] = {}
+        self.recent_kills: defaultdict[tuple[str, str], deque[RecentKill]] = defaultdict(deque)
+        self.active_loot_batch: ActiveLootBatch | None = None
+        self._load_recent_unlinked_kills()
+
+    def _load_recent_unlinked_kills(self) -> None:
+        cutoff = (datetime.now() - LOOT_LINK_WINDOW).isoformat()
+        rows = self.connection.execute(
+            """SELECT k.id, k.creature_normalized, k.killed_at, z.raw_name AS zone
+               FROM kills k JOIN sessions s ON s.id = k.session_id
+               LEFT JOIN zones z ON z.id = k.zone_id
+               WHERE s.character_id = ? AND k.killed_at >= ?
+                 AND NOT EXISTS (SELECT 1 FROM loot_events l WHERE l.kill_id = k.id)
+                 AND NOT EXISTS (SELECT 1 FROM loot_batches b WHERE b.kill_id = k.id)
+               ORDER BY k.killed_at""",
+            (self.character_id, cutoff),
+        )
+        for row in rows:
+            zone = row["zone"] or "Unknown Zone"
+            self.recent_kills[(row["creature_normalized"], zone.casefold())].append(
+                RecentKill(int(row["id"]), datetime.fromisoformat(row["killed_at"]))
+            )
 
     def _character(self, name: str) -> int:
         with self.connection:
@@ -55,6 +96,19 @@ class JournalRepository:
     def set_selected_log(self, path: str | Path) -> None:
         with self.connection:
             self.connection.execute("UPDATE characters SET selected_log = ? WHERE id = ?", (str(path), self.character_id))
+
+    def set_server_name(self, server_name: str | None) -> None:
+        with self.connection:
+            self.connection.execute(
+                "UPDATE characters SET server_name = ? WHERE id = ?",
+                (server_name or None, self.character_id),
+            )
+
+    def server_name(self) -> str | None:
+        row = self.connection.execute(
+            "SELECT server_name FROM characters WHERE id = ?", (self.character_id,)
+        ).fetchone()
+        return row[0] if row else None
 
     def selected_log(self) -> str | None:
         row = self.connection.execute("SELECT selected_log FROM characters WHERE id = ?", (self.character_id,)).fetchone()
@@ -75,6 +129,8 @@ class JournalRepository:
                 "UPDATE sessions SET ended_at = ?, reset_reason = ? WHERE id = ?", (now, reason, self.session_id)
             )
         self.session_id = self.start_session()
+        self.recent_kills.clear()
+        self.active_loot_batch = None
         return self.session_id
 
     def close_session(self) -> None:
@@ -129,13 +185,14 @@ class JournalRepository:
                 """INSERT INTO encounters(
                     session_id, zone_id, creature_normalized, creature_raw, started_at, ended_at,
                     duration_seconds, player_damage, pet_damage, incoming_damage, healing_done,
-                    healing_received, result, killer
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    healing_received, result, killer, avoided_attacks
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     self.session_id, zone_id, encounter.normalized_creature, encounter.creature,
                     encounter.started_at.isoformat(), encounter.ended_at.isoformat(), encounter.duration_seconds,
                     encounter.player.total_damage, encounter.pet.total_damage, encounter.incoming.total_damage,
                     encounter.total_healing, encounter.healing_received, encounter.result, encounter.killer,
+                    encounter.avoided_attacks,
                 ),
             )
             encounter_id = int(cursor.lastrowid)
@@ -176,34 +233,86 @@ class JournalRepository:
                      encounter.ended_at.isoformat(), kill_type, killer),
                 )
                 kill_id = int(cursor.lastrowid)
-                self.recent_kills[(encounter.normalized_creature, encounter.zone.casefold())] = (kill_id, encounter.ended_at)
+                self.recent_kills[(encounter.normalized_creature, encounter.zone.casefold())].append(
+                    RecentKill(kill_id, encounter.ended_at)
+                )
+                # An intervening kill is strong evidence that the next loot line
+                # begins a new corpse observation, even within two seconds.
+                self.active_loot_batch = None
         return encounter_id, kill_id
 
     def record_loot(self, event: LootEvent, zone_name: str | None = None) -> int:
         zone = zone_name or self.current_zone
         zone_id = self._zone_id(zone)
         source_normalized = normalize_creature_name(event.source_creature) if event.source_creature else None
-        kill_id: int | None = None
-        if source_normalized:
-            recent = self.recent_kills.get((source_normalized, zone.casefold()))
-            if recent and abs(event.timestamp - recent[1]) <= timedelta(minutes=5):
-                kill_id = recent[0]
-            if kill_id is None:
-                row = self.connection.execute(
-                    """SELECT id, killed_at FROM kills WHERE creature_normalized = ? AND zone_id = ?
-                       AND killed_at <= ? ORDER BY killed_at DESC LIMIT 1""",
-                    (source_normalized, zone_id, event.timestamp.isoformat()),
-                ).fetchone()
-                if row and event.timestamp - datetime.fromisoformat(row["killed_at"]) <= timedelta(minutes=5):
-                    kill_id = int(row["id"])
+        batch = self._loot_batch(event, zone, zone_id, source_normalized)
         with self.connection:
             cursor = self.connection.execute(
                 """INSERT INTO loot_events(
                     session_id, kill_id, zone_id, looted_at, item_name, quantity,
-                    source_normalized, source_raw, handling, raw_line
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (self.session_id, kill_id, zone_id, event.timestamp.isoformat(), event.item, event.quantity,
-                 source_normalized, event.source_creature, event.handling.value, event.raw_line),
+                    source_normalized, source_raw, handling, raw_line, batch_id,
+                    link_confidence, sale_coin, storage_destination, resulting_item_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (self.session_id, batch.kill_id, zone_id, event.timestamp.isoformat(), event.item, event.quantity,
+                 source_normalized, event.source_creature, event.handling.value, event.raw_line,
+                 batch.batch_id, batch.confidence, event.sale_coin, event.storage_destination,
+                 event.resulting_item),
+            )
+        return int(cursor.lastrowid)
+
+    def _loot_batch(
+        self, event: LootEvent, zone: str, zone_id: int, source_normalized: str | None
+    ) -> ActiveLootBatch:
+        current = self.active_loot_batch
+        if (
+            current is not None
+            and current.source_normalized == source_normalized
+            and current.zone_id == zone_id
+            and timedelta(0) <= event.timestamp - current.last_timestamp <= LOOT_BATCH_WINDOW
+        ):
+            current.last_timestamp = event.timestamp
+            with self.connection:
+                self.connection.execute(
+                    "UPDATE loot_batches SET last_loot_at = ? WHERE id = ?",
+                    (event.timestamp.isoformat(), current.batch_id),
+                )
+            return current
+
+        kill_id: int | None = None
+        confidence = "unlinked"
+        if source_normalized:
+            queue = self.recent_kills[(source_normalized, zone.casefold())]
+            while queue and (
+                event.timestamp < queue[0].timestamp
+                or event.timestamp - queue[0].timestamp > LOOT_LINK_WINDOW
+            ):
+                queue.popleft()
+            candidate_count = len(queue)
+            if candidate_count:
+                kill_id = queue.popleft().kill_id
+                confidence = "likely" if candidate_count == 1 else "ambiguous"
+
+        with self.connection:
+            cursor = self.connection.execute(
+                """INSERT INTO loot_batches(
+                    session_id, kill_id, zone_id, source_normalized, source_raw,
+                    started_at, last_loot_at, link_confidence
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (self.session_id, kill_id, zone_id, source_normalized, event.source_creature,
+                 event.timestamp.isoformat(), event.timestamp.isoformat(), confidence),
+            )
+        batch = ActiveLootBatch(
+            int(cursor.lastrowid), source_normalized, zone_id, kill_id, confidence, event.timestamp
+        )
+        self.active_loot_batch = batch
+        return batch
+
+    def record_loot_merge(self, event: LootMergeEvent) -> int:
+        with self.connection:
+            cursor = self.connection.execute(
+                """INSERT INTO loot_merges(session_id, merged_at, resulting_item_name, raw_line)
+                   VALUES (?, ?, ?, ?)""",
+                (self.session_id, event.timestamp.isoformat(), event.resulting_item, event.raw_line),
             )
         return int(cursor.lastrowid)
 
@@ -238,11 +347,13 @@ class JournalRepository:
                     FROM kills GROUP BY creature_normalized, zone_id
                 ), loot_totals AS (
                     SELECT k.creature_normalized, k.zone_id, l.item_name,
-                           COUNT(DISTINCT l.kill_id) AS kills_with_item,
+                           COUNT(DISTINCT COALESCE('b:' || l.batch_id, 'k:' || l.kill_id)) AS kills_with_item,
                            SUM(l.quantity) AS total_quantity,
                            MIN(l.looted_at) AS first_seen, MAX(l.looted_at) AS last_seen,
-                           MAX(k.creature_raw) AS creature
+                           MAX(k.creature_raw) AS creature,
+                           GROUP_CONCAT(DISTINCT l.link_confidence) AS link_confidences
                     FROM loot_events l JOIN kills k ON k.id = l.kill_id
+                    WHERE l.link_confidence <> 'unlinked'
                     GROUP BY k.creature_normalized, k.zone_id, l.item_name
                 )
                 SELECT l.*, k.kills, z.raw_name AS zone
@@ -259,8 +370,50 @@ class JournalRepository:
             value["observed_rate"] = value["kills_with_item"] / value["kills"] if value["kills"] else 0.0
             value["confidence"] = sample_confidence(value["kills"])
             value["wilson_low"], value["wilson_high"] = wilson_interval(value["kills_with_item"], value["kills"])
+            confidences = set((value.get("link_confidences") or "likely").split(","))
+            value["link_quality"] = "ambiguous" if "ambiguous" in confidences else (
+                "likely" if "likely" in confidences else "exact"
+            )
+            value["kills_per_observed_drop"] = (
+                value["kills"] / value["kills_with_item"] if value["kills_with_item"] else None
+            )
             results.append(value)
         return results
+
+    def loot_link_summary(self) -> dict[str, int]:
+        row = self.connection.execute(
+            """SELECT
+                 (SELECT COUNT(*) FROM kills) AS total_recorded_kills,
+                 COUNT(DISTINCT CASE WHEN l.kill_id IS NOT NULL THEN l.kill_id END) AS loot_linked_kills,
+                 COUNT(DISTINCT CASE WHEN l.link_confidence = 'ambiguous'
+                     THEN COALESCE(l.batch_id, -l.id) END) AS ambiguous_loot_links,
+                 SUM(CASE WHEN l.link_confidence = 'unlinked' THEN 1 ELSE 0 END) AS unlinked_loot_events
+               FROM loot_events l"""
+        ).fetchone()
+        return {
+            "total_recorded_kills": int(row["total_recorded_kills"] or 0),
+            "loot_linked_kills": int(row["loot_linked_kills"] or 0),
+            "ambiguous_loot_links": int(row["ambiguous_loot_links"] or 0),
+            "unlinked_loot_events": int(row["unlinked_loot_events"] or 0),
+        }
+
+    def loot_event_observation(self, loot_event_id: int) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            """SELECT l.*, z.raw_name AS zone,
+                      (SELECT COUNT(*) FROM kills k
+                        WHERE k.creature_normalized = l.source_normalized AND k.zone_id = l.zone_id) AS kills,
+                      (SELECT COUNT(DISTINCT COALESCE('b:' || l2.batch_id, 'k:' || l2.kill_id))
+                         FROM loot_events l2 JOIN kills k2 ON k2.id = l2.kill_id
+                        WHERE k2.creature_normalized = l.source_normalized AND k2.zone_id = l.zone_id
+                          AND l2.item_name = l.item_name AND l2.link_confidence <> 'unlinked') AS seen
+               FROM loot_events l LEFT JOIN zones z ON z.id = l.zone_id WHERE l.id = ?""",
+            (loot_event_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["observed_rate"] = result["seen"] / result["kills"] if result["kills"] else None
+        return result
 
     def creature_statistics(self, search: str = "") -> list[sqlite3.Row]:
         return list(self.connection.execute(

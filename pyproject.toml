@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eql-combat-journal"
-version = "0.1.0"
+version = "0.2.0"
 description = "Log-only EverQuest Legends combat, healing, pet, and loot journal"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,4 +22,3 @@ include = ["eql_journal*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-

@@ -1,0 +1,13 @@
+[Thu Aug 13 19:00:00 2026] --You have looted a Bone Chip from a decaying skeleton's corpse.--
+[Thu Aug 13 19:00:01 2026] --You have looted an Item Name from named creature's corpse.--
+[Thu Aug 13 19:00:02 2026] --You have looted 2 Bone Chips from a decaying skeleton's corpse.--
+[Thu Aug 13 19:00:03 2026] --You have looted 12 Spider Silks from a giant spider's corpse.--
+[Thu Aug 13 19:00:04 2026] --You have looted a Mote of Infinitesimal Potential from orc centurion's corpse.--
+[Thu Aug 13 19:00:05 2026] You looted a Snake Egg from an asp's corpse and sold it for 4 copper.
+[Thu Aug 13 19:00:06 2026] You looted 2 Spider Silk from a giant spider's corpse and sold it for 2 gold, 8 silver and 6 copper.
+[Thu Aug 13 19:00:07 2026] You looted a Mote of Major Potential from a spite golem's corpse and stored it in your currency
+[Thu Aug 13 19:00:08 2026] You looted a High Quality Bear Skin from a kodiak's corpse and stored it in your tradeskill depot.
+[Thu Aug 13 19:00:09 2026] You looted a Dragon's Scale from an ancient dragon's corpse and stored it in your dragon hoard
+[Thu Aug 13 19:00:10 2026] You looted a Crushbone Belt +2 from orc centurion's corpse to create a Crushbone Belt +5
+[Thu Aug 13 19:00:11 2026] You have successfully merged two items together to create a new item: Crushbone Belt +5
+

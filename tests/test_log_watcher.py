@@ -3,10 +3,16 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from eql_journal.services.log_watcher import IncrementalLogReader
+from eql_journal.services.log_watcher import IncrementalLogReader, infer_log_identity
 
 
 class LogWatcherTests(unittest.TestCase):
+    def test_character_and_server_are_inferred_from_log_filename(self) -> None:
+        self.assertEqual(
+            infer_log_identity(Path("eqlog_Benvolio_Freeport.txt")),
+            ("Benvolio", "Freeport"),
+        )
+
     def test_new_lines_partial_lines_and_truncation(self) -> None:
         path = Path("tests/runtime/eqlog_Aria_Test.txt").resolve()
         try:

@@ -13,9 +13,10 @@ from PySide6.QtWidgets import (
 from eql_journal.database.connection import Database
 from eql_journal.database.repositories import JournalRepository
 from eql_journal.journal_engine import JournalEngine
+from eql_journal.parser.events import LootEvent
 from eql_journal.services.export_service import ExportService
 from eql_journal.services.import_service import DuplicateImportError, ImportService
-from eql_journal.services.log_watcher import IncrementalLogReader
+from eql_journal.services.log_watcher import IncrementalLogReader, infer_log_identity
 
 from .bestiary_page import BestiaryPage
 from .debug_page import DebugPage
@@ -63,7 +64,7 @@ class MainWindow(QMainWindow):
         self.drops_page = DropsPage(self.repository)
         self.bestiary_page = BestiaryPage(self.repository)
         self.sessions_page = SessionsPage(self.repository)
-        self.debug_page = DebugPage(self.repository)
+        self.debug_page = DebugPage(self.repository, self.engine)
         selected_log = initial_log or self.repository.selected_log() or str(settings.value("selected_log", "")) or None
         self.settings_page = SettingsPage(settings, player_name, selected_log)
         for page in (
@@ -114,6 +115,8 @@ class MainWindow(QMainWindow):
         page = self.stack.currentWidget()
         refresh = getattr(page, "refresh", None)
         if callable(refresh) and page is not self.live_page:
+            if page is self.debug_page:
+                self.update_debug_context()
             refresh()
 
     def select_log(self, path: str, start_at_end: bool) -> None:
@@ -123,6 +126,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Cannot Open Log", str(error))
             return
         self.repository.set_selected_log(path)
+        _character, server = infer_log_identity(path)
+        self.repository.set_server_name(server)
         self.settings.setValue("selected_log", path)
         self.statusBar().showMessage(f"Selected {path}", 5000)
 
@@ -152,14 +157,45 @@ class MainWindow(QMainWindow):
     def poll_log(self) -> None:
         lines = self.reader.poll()
         for line in lines:
-            self.engine.process_line(line)
+            event = self.engine.process_line(line)
+            if isinstance(event, LootEvent):
+                self.show_loot_notification(event)
         if lines:
             self.status_label.setText(f"Monitoring • {len(lines):,} new lines")
 
     def refresh_live(self) -> None:
         encounter = self.engine.encounters.live
-        self.live_page.refresh(encounter, self.engine.counters)
+        self.live_page.refresh(
+            encounter,
+            self.engine.counters,
+            self.engine.encounters.current_targets,
+            self.engine.encounters.kills_this_fight,
+        )
         self.overlay.refresh(encounter)
+        if self.stack.currentWidget() is self.debug_page:
+            self.update_debug_context()
+            self.debug_page.refresh()
+
+    def show_loot_notification(self, event: LootEvent) -> None:
+        if not self.settings_page.loot_notifications.isChecked():
+            return
+        observation = (
+            self.repository.loot_event_observation(self.engine.last_loot_record_id)
+            if self.engine.last_loot_record_id is not None else None
+        )
+        self.live_page.show_loot(event, observation)
+
+    def update_debug_context(self) -> None:
+        path = str(self.reader.path) if self.reader.path else self.settings_page.log_path.text()
+        _character, inferred_server = infer_log_identity(path) if path else (None, None)
+        self.debug_page.set_runtime_context({
+            "selected_log": path,
+            "character": self.repository.player_name,
+            "server": inferred_server or self.repository.server_name(),
+            "watcher": "Monitoring" if self.reader.running else "Stopped",
+            "offset": self.reader.position,
+            "file_size": self.reader.file_size,
+        })
 
     def refresh_current_data_page(self) -> None:
         page = self.stack.currentWidget()

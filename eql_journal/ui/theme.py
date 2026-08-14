@@ -8,6 +8,7 @@ QLabel#metricValue { color: #7fd6ff; font-size: 22pt; font-weight: 700; }
 QLabel#metricTitle { color: #9eafc2; font-size: 9pt; }
 QLabel#pageTitle { font-size: 19pt; font-weight: 650; }
 QLabel#muted { color: #8ea0b4; }
+QLabel#lootNotice { background: #173529; color: #a8f0c5; border: 1px solid #286348; border-radius: 5px; padding: 7px; }
 QPushButton { background: #253447; border: 1px solid #34475e; border-radius: 5px; padding: 7px 12px; }
 QPushButton:hover { background: #30445b; }
 QPushButton:checked, QPushButton#primary { background: #146b93; border-color: #2a9bca; }
@@ -23,4 +24,3 @@ QProgressBar { border: 1px solid #344354; border-radius: 4px; text-align: center
 QProgressBar::chunk { background: #1781ad; }
 QToolTip { background: #263545; color: white; border: 1px solid #536a82; padding: 5px; }
 """
-
